@@ -10,6 +10,9 @@
 #include <string.h>
 #include <time.h>
 #include <windows.h>   /* (the exe's folder; the browser build: the Microsoft C runtime's time functions) */
+#ifndef _WIN32
+#include <pthread.h>
+#endif
 
 static int64_t boot_ns;
 
@@ -415,6 +418,51 @@ HLE(_ZN2nn5prepo12AsyncContext18GetCompletionEventEPNS_2os11SystemEventE) {
 }
 HLE(_ZN2nn5prepo12AsyncContext9GetResultEv) { RET(0); }
 HLE(_ZN2nn5prepo12AsyncContextD1Ev) {}
+
+/* (2026-12-05) prepo::GetOverSaveFrequencyLimitEvent(): the event the game waits on before a save (the
+   play-report throttle). Without it the import is an unimplemented stub that returns no event; its key is
+   the returned pointer, as os::SystemEvent's HLEs use, and a thread signals it every 50 ms so that a
+   clear-and-wait never blocks the save. */
+static uint64_t prepo_save_limit_key;
+#ifdef _WIN32
+static DWORD WINAPI prepo_save_limit_thread(void *unused) {
+#else
+static void *prepo_save_limit_thread(void *unused) {
+#endif
+    (void)unused;
+    for (;;) {
+        hos_system_event_signal((uint64_t)(uintptr_t)&prepo_save_limit_key);
+        hos_sleep_ns(50 * 1000 * 1000LL);
+    }
+#ifdef _WIN32
+    return 0;
+#else
+    return NULL;
+#endif
+}
+HLE(_ZN2nn5prepo30GetOverSaveFrequencyLimitEventEv) {
+    static int made;
+    if (!made) {
+        made = 1;
+        hos_system_event_init((uint64_t)(uintptr_t)&prepo_save_limit_key, 0);
+#ifdef _WIN32
+        HANDLE t = CreateThread(NULL, 0, prepo_save_limit_thread, NULL, 0, NULL);
+        if (t) CloseHandle(t);
+#else
+        pthread_t t;
+        if (!pthread_create(&t, NULL, prepo_save_limit_thread, NULL)) pthread_detach(t);
+#endif
+    }
+    RET((uint64_t)(uintptr_t)&prepo_save_limit_key);
+}
+/* (2026-12-05) nfp::AttachAvailabilityChangeEvent(os::SystemEventType* out): the caller's event, made and
+   signaled at once, so an amiibo availability check returns instead of waiting for a change that never comes. */
+HLE(_ZN2nn3nfp29AttachAvailabilityChangeEventEPNS_2os15SystemEventTypeE) {
+    if (ARG(0)) {
+        hos_system_event_init(ARG(0), 0);
+        hos_system_event_signal(ARG(0));
+    }
+}
 
 /* ---- (mkw-recomp) MKW's account and oe calls TOTK never made: the one user, offline ------------------------- */
 /* ListAllUsers(int* count, Uid* out, int max) -> Result */
